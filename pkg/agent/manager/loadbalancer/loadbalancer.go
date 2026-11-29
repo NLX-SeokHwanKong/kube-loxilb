@@ -298,6 +298,9 @@ func NewLoadBalancerManager(
 		},
 		resyncPeriod,
 	)
+	if _, err := endpointSliceInformer.Informer().AddEventHandler(manager.endpointSliceHandler()); err != nil {
+		klog.Errorf("loadbalancer: cannot watch EndpointSlice changes: %v", err)
+	}
 
 	return manager
 }
