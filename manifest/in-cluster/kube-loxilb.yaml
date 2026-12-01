@@ -55,6 +55,8 @@ rules:
     verbs:
       - create
       - patch
+      - get
+      - update
   - apiGroups:
       - gateway.networking.k8s.io
     resources:
