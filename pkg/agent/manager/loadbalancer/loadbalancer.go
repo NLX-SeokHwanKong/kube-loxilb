@@ -396,6 +396,10 @@ func NewLoadBalancerManager(
 
 	manager.watchGatewayRouteBackends(serviceInformer.Informer(), endpointSliceInformer.Informer())
 
+	if _, err := endpointSliceInformer.Informer().AddEventHandler(manager.endpointSliceHandler()); err != nil {
+		klog.Errorf("unable to watch EndpointSlices for managed Services: %v", err)
+	}
+
 	return manager
 }
 
