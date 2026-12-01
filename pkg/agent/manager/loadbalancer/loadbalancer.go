@@ -2754,6 +2754,9 @@ func (m *Manager) makeLoxiLoadBalancerModel(lbArgs *LbArgs, svc *corev1.Service,
 		selector = api.LbSelQuicCID
 		quicLb = &lbArgs.quicLb
 	}
+	if selector == api.LbSelQuicCID && (quicLb == nil || quicLb.SidLen != 4 || quicLb.Cr > 7) {
+		return api.LoadBalancerModel{}, errors.New("selector 7 requires valid QUIC CID arguments on a UDP port")
+	}
 
 	return api.LoadBalancerModel{
 		Service: api.LoadBalancerService{
