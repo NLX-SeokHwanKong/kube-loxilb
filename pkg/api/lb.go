@@ -23,9 +23,8 @@ const (
 	LbSelN2
 	// LbSelN3 - select client based on N3 interface contents
 	LbSelN3
-	// 7 - reserved by loxilb (was QUIC selection). Kept as a hole so the
-	// constants below keep the values loxilb actually assigns.
-	_
+	// LbSelQuicCID - select the UDP endpoint using the QUIC connection ID.
+	LbSelQuicCID
 	// LbSelCHWBL - Consistent Hash with Bounded Loads, for prefix-cache aware
 	// routing. loxilb-inference-gateway only, and fullproxy only.
 	LbSelCHWBL
@@ -150,7 +149,13 @@ func (lbModel *LoadBalancerModel) GetKeyStruct() LoxiModel {
 	return &lbModel.Service
 }
 
+type QuicLbArg struct {
+	SidLen uint8 `json:"sidLen"`
+	Cr     uint8 `json:"cr"`
+}
+
 type LoadBalancerService struct {
+	QuicLb          *QuicLbArg          `json:"quicLb,omitempty"`
 	ExternalIP      string              `json:"externalIP" key:"externalipaddress"`
 	PrivateIP       string              `json:"privateIP" key:"privateipaddress"`
 	Port            uint16              `json:"port" key:"port"`

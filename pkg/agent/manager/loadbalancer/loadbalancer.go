@@ -188,6 +188,7 @@ type LbArgs struct {
 	lbMode              int
 	timeout             int
 	sel                 api.EpSelect
+	quicLb              api.QuicLbArg
 	probeType           string
 	probePort           uint16
 	probeReq            string
@@ -254,6 +255,7 @@ type LbCacheEntry struct {
 	ProbeTimeo      uint32
 	ProbeRetries    int
 	EpSelect        api.EpSelect
+	QuicLb          api.QuicLbArg
 	RuleStatus      map[string]string
 	AIArgs          api.AIArgs
 	EndpointProbe   api.EndpointProbe
@@ -467,6 +469,12 @@ func (m *Manager) processNextWorkItem() bool {
 	} else if err := m.syncLoadBalancer(key); err == nil {
 		m.queue.Forget(key)
 	} else {
+		var refusal *quicCIDRefusal
+		if errors.As(err, &refusal) {
+			m.reportQuicCIDRefusal(refusal)
+			m.queue.Forget(key)
+			return true
+		}
 		m.queue.AddRateLimited(key)
 		if errors.Is(err, errPeersPending) || errors.Is(err, errListenerWait) {
 			klog.V(2).Infof("LoadBalancer %s: %v, retrying", key, err)
@@ -616,6 +624,11 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 		} else if lba == "ipv6to4" || lba == "nat64" {
 			addrType = "ipv6to4"
 		}
+	}
+
+	quicRequested := route == nil && svc.Annotations[quicCIDAnnotation] == "yes"
+	if quicRequested && (addrType != "ipv4" || slices.Contains(svc.Spec.IPFamilies, corev1.IPv6Protocol)) {
+		return m.refuseQuicCID(svc, "quic-cid requires IPv4-only addressing")
 	}
 
 	var sipPools []*ippool.IPPool
@@ -892,6 +905,15 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 		epSelect = api.LbSelRr
 	}
 
+	var quicArgs api.QuicLbArg
+	if quicRequested {
+		var reason string
+		quicArgs, reason = m.quicCIDArgs(svc, lbMode, epSelect)
+		if reason != "" {
+			return m.refuseQuicCID(svc, reason)
+		}
+	}
+
 	// Check for loxilb specific annotations - loxilb-inference-gateway routing
 	aiArgs, err := m.getAIArgs(svc, lbMode, epSelect)
 	if err != nil {
@@ -978,6 +1000,14 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 		if !added {
 			klog.V(4).Infof("endpointIPs: %v", endpointIPs)
 			return errors.Wrap(err, "getEndpoints return error")
+		}
+	}
+
+	if quicRequested {
+		for _, ip := range endpointIPs {
+			if net.ParseIP(ip).To4() == nil {
+				return m.refuseQuicCID(svc, "quic-cid requires IPv4 endpoints")
+			}
 		}
 	}
 
@@ -1213,6 +1243,12 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 		klog.Infof("%s: ProbeRetries update", cacheKey)
 	}
 
+	quicChanged := quicArgs != m.lbCache[cacheKey].QuicLb
+	if quicChanged {
+		update = true
+		needDelete = needDelete || added
+	}
+
 	if epSelect != m.lbCache[cacheKey].EpSelect {
 		m.lbCache[cacheKey].EpSelect = epSelect
 		update = true
@@ -1368,8 +1404,11 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 		return nil
 	} else {
 		if needDelete {
-			m.deleteLoadBalancer(svc.Namespace, svc.Name, false)
+			if err := m.deleteLoadBalancer(svc.Namespace, svc.Name, false); err != nil && quicChanged {
+				return errors.Wrap(err, "replace QUIC CID rules")
+			}
 		}
+		m.lbCache[cacheKey].QuicLb = quicArgs
 		if added {
 			for _, sp := range m.lbCache[cacheKey].LbServicePairs {
 				for idx := range ingSvcPairs {
@@ -1423,6 +1462,7 @@ func (m *Manager) addLoadBalancer(svc *corev1.Service) error {
 			probeTimeo:          m.lbCache[cacheKey].ProbeTimeo,
 			probeRetries:        m.lbCache[cacheKey].ProbeRetries,
 			sel:                 m.lbCache[cacheKey].EpSelect,
+			quicLb:              quicArgs,
 			inst:                m.lbCache[cacheKey].Inst,
 			ppv2En:              m.lbCache[cacheKey].ppv2En,
 			egress:              m.lbCache[cacheKey].egress,
@@ -2708,6 +2748,13 @@ func (m *Manager) makeLoxiLoadBalancerModel(lbArgs *LbArgs, svc *corev1.Service,
 		}
 	}
 
+	selector := lbArgs.sel
+	var quicLb *api.QuicLbArg
+	if port.Protocol == corev1.ProtocolUDP && lbArgs.quicLb.SidLen != 0 {
+		selector = api.LbSelQuicCID
+		quicLb = &lbArgs.quicLb
+	}
+
 	return api.LoadBalancerModel{
 		Service: api.LoadBalancerService{
 			ExternalIP:      lbArgs.externalIP,
@@ -2731,7 +2778,8 @@ func (m *Manager) makeLoxiLoadBalancerModel(lbArgs *LbArgs, svc *corev1.Service,
 			ProbeRetries:    int32(lbArgs.probeRetries),
 			PpV2:            lbArgs.ppv2En,
 			Egress:          lbArgs.egress,
-			Sel:             lbArgs.sel,
+			Sel:             selector,
+			QuicLb:          quicLb,
 			Name:            fmt.Sprintf("%s_%s:%s", svc.Namespace, svc.Name, lbArgs.inst),
 			MtlsFrontend:    lbArgs.mtlsFrontend,
 			MtlsBackend:     lbArgs.mtlsBackend,
